@@ -1,0 +1,234 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Camera = workspace.CurrentCamera
+local LP = Players.LocalPlayer
+
+if not Drawing then
+    warn("Executor không hỗ trợ Drawing API ❌")
+    return
+end
+
+-- ================= CONFIG =================
+local Config = {
+    Enabled = true,
+
+    Box = true,
+    CornerBox = true,
+    Tracer = true,
+    HeadDot = true,
+
+    White = Color3.fromRGB(255,255,255),
+    Hidden = Color3.fromRGB(160,160,160),
+    DeathFlash = Color3.fromRGB(255,0,0),
+
+    ToggleKey = Enum.KeyCode.L,
+
+    DeathFlashTime = 0.45,   -- tăng thời gian nháy đỏ
+    ESP_FPS = 30             -- cap fps render ESP (chống lag)
+}
+
+-- ================= UTILS =================
+local function getRoot(char)
+    return char:FindFirstChild("HumanoidRootPart")
+        or char:FindFirstChild("Torso")
+        or char:FindFirstChild("UpperTorso")
+end
+
+local function getHead(char)
+    return char:FindFirstChild("Head") or getRoot(char)
+end
+
+-- ===== OPTIMIZED VISIBILITY =====
+local lastVis = {}
+local function isVisible(part, char, plr)
+    local t = tick()
+    if lastVis[plr] and t - lastVis[plr].t < 0.15 then
+        return lastVis[plr].v
+    end
+
+    local origin = Camera.CFrame.Position
+    local dir = (part.Position - origin)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Blacklist
+    params.FilterDescendantsInstances = {LP.Character, char}
+
+    local ray = workspace:Raycast(origin, dir, params)
+    local vis = (ray == nil)
+
+    lastVis[plr] = {v = vis, t = t}
+    return vis
+end
+
+-- ================= DRAWING =================
+local function newSquare()
+    local s = Drawing.new("Square")
+    s.Thickness = 1
+    s.Filled = false
+    s.Transparency = 1
+    s.Visible = false
+    return s
+end
+
+local function newLine()
+    local l = Drawing.new("Line")
+    l.Thickness = 1
+    l.Transparency = 1
+    l.Visible = false
+    return l
+end
+
+local function newCircle()
+    local c = Drawing.new("Circle")
+    c.Radius = 3
+    c.Filled = true
+    c.Transparency = 1
+    c.Visible = false
+    return c
+end
+
+-- ================= ESP STORAGE =================
+local ESP = {}
+
+local function add(player)
+    if player == LP then return end
+    ESP[player] = {
+        box = newSquare(),
+        tracer = newLine(),
+        headdot = newCircle(),
+        corners = {
+            newLine(),newLine(),newLine(),newLine(),
+            newLine(),newLine(),newLine(),newLine()
+        },
+        dead = false,
+        deathTime = 0
+    }
+end
+
+for _,p in pairs(Players:GetPlayers()) do add(p) end
+Players.PlayerAdded:Connect(add)
+
+-- ================= HOTKEY =================
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Config.ToggleKey then
+        Config.Enabled = not Config.Enabled
+    end
+end)
+
+-- ================= MAIN LOOP =================
+local lastUpdate = 0
+
+RunService.RenderStepped:Connect(function()
+    local now = tick()
+    if now - lastUpdate < 1/Config.ESP_FPS then return end
+    lastUpdate = now
+
+    for plr, esp in pairs(ESP) do
+        local char = plr.Character
+        local root = char and getRoot(char)
+        local head = char and getHead(char)
+        local hum = char and char:FindFirstChild("Humanoid")
+
+        -- ===== DEATH DETECT =====
+        if hum and hum.Health <= 0 and not esp.dead then
+            esp.dead = true
+            esp.deathTime = now
+        end
+
+        -- ===== DEATH FLASH =====
+        if esp.dead and (now - esp.deathTime <= Config.DeathFlashTime) and root then
+            local pos, onScreen = Camera:WorldToViewportPoint(root.Position)
+            if onScreen then
+                esp.box.Color = Config.DeathFlash
+                esp.box.Visible = true
+
+                esp.tracer.Color = Config.DeathFlash
+                esp.tracer.Visible = true
+
+                esp.headdot.Color = Config.DeathFlash
+                esp.headdot.Visible = true
+
+                for _,l in pairs(esp.corners) do
+                    l.Color = Config.DeathFlash
+                    l.Visible = true
+                end
+            end
+            continue
+        end
+
+        -- ===== AFTER FLASH =====
+        if esp.dead then
+            esp.box.Visible = false
+            esp.tracer.Visible = false
+            esp.headdot.Visible = false
+            for _,l in pairs(esp.corners) do l.Visible = false end
+            continue
+        end
+
+        -- ===== NORMAL ESP =====
+        if Config.Enabled and char and root and head and hum and hum.Health > 0 then
+            local rootPos, onScreen = Camera:WorldToViewportPoint(root.Position)
+            local headPos, headOnScreen = Camera:WorldToViewportPoint(head.Position)
+
+            if onScreen then
+                local dist = (Camera.CFrame.Position - root.Position).Magnitude
+                local scale = math.clamp(100 / dist, 0.6, 2)
+
+                local w = 34 * scale
+                local h = 54 * scale
+
+                local visible = isVisible(head, char, plr)
+                local color = visible and Config.White or Config.Hidden
+
+                -- BOX
+                esp.box.Size = Vector2.new(w,h)
+                esp.box.Position = Vector2.new(rootPos.X - w/2, rootPos.Y - h/2)
+                esp.box.Color = color
+                esp.box.Visible = Config.Box
+
+                -- CORNER BOX
+                local x = rootPos.X - w/2
+                local y = rootPos.Y - h/2
+                local lw = w*0.25
+                local lh = h*0.25
+                local c = esp.corners
+
+                local pts = {
+                    {x,y,x+lw,y},{x,y,x,y+lh},
+                    {x+w,y,x+w-lw,y},{x+w,y,x+w,y+lh},
+                    {x,y+h,x+lw,y+h},{x,y+h,x,y+h-lh},
+                    {x+w,y+h,x+w-lw,y+h},{x+w,y+h,x+w,y+h-lh}
+                }
+
+                for i=1,8 do
+                    c[i].From = Vector2.new(pts[i][1],pts[i][2])
+                    c[i].To   = Vector2.new(pts[i][3],pts[i][4])
+                    c[i].Color = color
+                    c[i].Visible = Config.CornerBox
+                end
+
+                -- TRACER (crosshair -> head)
+                esp.tracer.From = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+                esp.tracer.To = Vector2.new(headPos.X, headPos.Y)
+                esp.tracer.Color = color
+                esp.tracer.Visible = Config.Tracer and headOnScreen
+
+                -- HEAD DOT
+                esp.headdot.Position = Vector2.new(headPos.X, headPos.Y)
+                esp.headdot.Color = color
+                esp.headdot.Visible = Config.HeadDot and headOnScreen
+            else
+                esp.box.Visible = false
+                esp.tracer.Visible = false
+                esp.headdot.Visible = false
+                for _,l in pairs(esp.corners) do l.Visible = false end
+            end
+        else
+            esp.box.Visible = false
+            esp.tracer.Visible = false
+            esp.headdot.Visible = false
+            for _,l in pairs(esp.corners) do l.Visible = false end
+        end
+    end
+end)
